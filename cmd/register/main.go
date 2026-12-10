@@ -21,7 +21,6 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/jaypipes/ghw"
 	"github.com/spf13/cobra"
@@ -39,12 +38,11 @@ import (
 )
 
 const (
-	defaultStatePath                = "/oem/registration/state.yaml"
-	defaultLiveStatePath            = "/tmp/registration/state.yaml"
-	defaultConfigPath               = "/oem/registration/config.yaml"
-	defaultLiveConfigPath           = "/run/initramfs/live/livecd-cloud-config.yaml"
-	defaultLocalLabelsFile          = "/etc/elemental/labels.yaml"
-	registrationUpdateSuppressTimer = 24 * time.Hour
+	defaultStatePath       = "/oem/registration/state.yaml"
+	defaultLiveStatePath   = "/tmp/registration/state.yaml"
+	defaultConfigPath      = "/oem/registration/config.yaml"
+	defaultLiveConfigPath  = "/run/initramfs/live/livecd-cloud-config.yaml"
+	defaultLocalLabelsFile = "/etc/elemental/labels.yaml"
 )
 
 var (
