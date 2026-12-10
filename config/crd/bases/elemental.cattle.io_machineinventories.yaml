@@ -141,6 +141,31 @@ spec:
                     description: IPAddresses contains a map of claimed IPAddresses
                     type: object
                 type: object
+              resetRegistrationSecret:
+                description: |-
+                  ResetRegistrationSecret is the reference to an existing secret including a registration URL
+                  and setup to to apply on Reset.
+                properties:
+                  key:
+                    description: The key of the secret to select from.  Must be a
+                      valid secret key.
+                    type: string
+                  name:
+                    default: ""
+                    description: |-
+                      Name of the referent.
+                      This field is effectively required, but due to backwards compatibility is
+                      allowed to be empty. Instances of this type with an empty value here are
+                      almost certainly wrong.
+                      More info: https://kubernetes.io/docs/concepts/overview/working-with-objects/names/#names
+                    type: string
+                  optional:
+                    description: Specify whether the Secret or its key must be defined
+                    type: boolean
+                required:
+                - key
+                type: object
+                x-kubernetes-map-type: atomic
               tpmHash:
                 description: |-
                   TPMHash the hash of the TPM EK public key. This is used if you are
