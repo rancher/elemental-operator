@@ -141,6 +141,31 @@ spec:
                     description: IPAddresses contains a map of claimed IPAddresses
                     type: object
                 type: object
+              resetRegistration:
+                description: ResetRegistration is the registration URL and setup to
+                  apply on Reset
+                properties:
+                  auth:
+                    default: tpm
+                    type: string
+                  ca-cert:
+                    type: string
+                  emulate-tpm:
+                    type: boolean
+                  emulated-tpm-seed:
+                    format: int64
+                    type: integer
+                  labels:
+                    additionalProperties:
+                      type: string
+                    type: object
+                  no-smbios:
+                    type: boolean
+                  no-toolkit:
+                    type: boolean
+                  url:
+                    type: string
+                type: object
               tpmHash:
                 description: |-
                   TPMHash the hash of the TPM EK public key. This is used if you are
