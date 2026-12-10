@@ -53,6 +53,10 @@ type MachineInventorySpec struct {
 	// NetworkConfig is the final NetworkConfig.
 	// +optional
 	Network NetworkConfig `json:"network,omitempty"`
+	// ResetRegistrationSecret is the reference to an existing secret including a registration URL
+	// and setup to to apply on Reset.
+	// +optional
+	ResetRegistrationSecret *corev1.SecretKeySelector `json:"resetRegistrationSecret,omitempty"`
 }
 
 type MachineInventoryStatus struct {

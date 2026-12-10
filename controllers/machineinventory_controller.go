@@ -54,8 +54,10 @@ import (
 // Timeout to validate machine inventory adoption
 const adoptionTimeout = 5
 
+const LocalRegistrationConfig = "/oem/registration/config.yaml"
 const LocalResetPlanPath = "/oem/reset-cloud-config.yaml"
 const LocalResetUnmanagedMarker = "/var/lib/elemental/.unmanaged_reset"
+const LocalResetUnmanagedRegistration = "/var/lib/elemental/.unmanaged_reset_registration"
 
 // MachineInventoryReconciler reconciles a MachineInventory object.
 type MachineInventoryReconciler struct {
@@ -272,9 +274,9 @@ func (r *MachineInventoryReconciler) updatePlanSecretWithReset(ctx context.Conte
 
 	unmanaged, unmanagedFound := mInventory.Annotations[elementalv1.MachineInventoryOSUnmanagedAnnotation]
 	if unmanagedFound && unmanaged == "true" {
-		checksum, resetPlan, err = r.newUnmanagedResetPlan(ctx)
+		checksum, resetPlan, err = r.newUnmanagedResetPlan(ctx, mInventory.Spec.ResetRegistrationSecret, mInventory.Namespace)
 	} else {
-		checksum, resetPlan, err = r.newResetPlan(ctx, networkNeedsReset)
+		checksum, resetPlan, err = r.newResetPlan(ctx, networkNeedsReset, mInventory.Spec.ResetRegistrationSecret, mInventory.Namespace)
 	}
 
 	if err != nil {
@@ -410,10 +412,51 @@ func (r *MachineInventoryReconciler) reconcileNetworkConfig(ctx context.Context,
 	return ctrl.Result{}, nil
 }
 
-func (r *MachineInventoryReconciler) newResetPlan(ctx context.Context, resetNetwork bool) (string, []byte, error) {
+func (r *MachineInventoryReconciler) getResetRegistration(ctx context.Context, regSec *corev1.SecretKeySelector, namespace string) (*elementalv1.Registration, error) {
+	logger := ctrl.LoggerFrom(ctx)
+
+	if regSec == nil {
+		return nil, nil
+	}
+
+	isOptional := regSec.Optional != nil && *regSec.Optional
+
+	var secret corev1.Secret
+	err := r.Get(ctx, types.NamespacedName{Name: regSec.Name, Namespace: namespace}, &secret)
+	if err != nil {
+		if apierrors.IsNotFound(err) && isOptional {
+			logger.Info("Registration secret not found, no registration data added in the reset plan", "secret", regSec.Name)
+			return nil, nil // Secret is optional and missing; handle gracefully in Reconcile
+		}
+		return nil, fmt.Errorf("failed to fetch secret %s/%s: %w", namespace, regSec.Name, err)
+	}
+
+	raw, exists := secret.Data[regSec.Key]
+	if !exists || len(raw) == 0 {
+		if isOptional {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("secret %s/%s is missing key %q", namespace, regSec.Name, regSec.Key)
+	}
+
+	var registration elementalv1.Registration
+	err = yaml.Unmarshal(raw, &registration)
+	if err != nil {
+		return nil, fmt.Errorf("failed to unmarshal key %q from secret %s/%s: %w", regSec.Key, namespace, regSec.Name, err)
+	}
+
+	return &registration, nil
+}
+
+func (r *MachineInventoryReconciler) newResetPlan(ctx context.Context, resetNetwork bool, regSec *corev1.SecretKeySelector, namespace string) (string, []byte, error) {
 	logger := ctrl.LoggerFrom(ctx)
 
 	logger.Info("Creating new Reset plan secret")
+
+	registration, err := r.getResetRegistration(ctx, regSec, namespace)
+	if err != nil {
+		return "", nil, fmt.Errorf("fetching reset registration setup secret %q: %w", regSec.Name, err)
+	}
 
 	// This is the local cloud-config that the elemental-system-agent will run while in recovery mode
 	resetCloudConfig := schema.YipConfig{
@@ -470,15 +513,29 @@ func (r *MachineInventoryReconciler) newResetPlan(ctx context.Context, resetNetw
 		},
 	})
 
+	resetFiles := []systemagent.File{{
+		Content:     base64.StdEncoding.EncodeToString(resetCloudConfigBytes),
+		Path:        LocalResetPlanPath,
+		Permissions: "0600",
+	}}
+
+	if registration != nil {
+		registrationConfigBytes, err := yaml.Marshal(elementalv1.Config{
+			Elemental: elementalv1.Elemental{Registration: *registration},
+		})
+		if err != nil {
+			return "", nil, fmt.Errorf("marshalling local reset registration config to yaml: %w", err)
+		}
+		resetFiles = append(resetFiles, systemagent.File{
+			Content:     base64.StdEncoding.EncodeToString(registrationConfigBytes),
+			Path:        LocalRegistrationConfig,
+			Permissions: "0600",
+		})
+	}
+
 	// This is the remote plan that should trigger the reboot into recovery and reset
 	resetPlan := systemagent.Plan{
-		Files: []systemagent.File{
-			{
-				Content:     base64.StdEncoding.EncodeToString(resetCloudConfigBytes),
-				Path:        LocalResetPlanPath,
-				Permissions: "0600",
-			},
-		},
+		Files:               resetFiles,
 		OneTimeInstructions: resetInstructions,
 	}
 
@@ -494,21 +551,40 @@ func (r *MachineInventoryReconciler) newResetPlan(ctx context.Context, resetNetw
 	return checksum, plan, nil
 }
 
-func (r *MachineInventoryReconciler) newUnmanagedResetPlan(ctx context.Context) (string, []byte, error) {
+func (r *MachineInventoryReconciler) newUnmanagedResetPlan(ctx context.Context, regSec *corev1.SecretKeySelector, namespace string) (string, []byte, error) {
 	logger := ctrl.LoggerFrom(ctx)
 
 	logger.Info("Creating new Unmanaged Reset plan secret")
 
-	// This is the remote plan that should trigger the creation of a node reset marker with current timestamp
+	registration, err := r.getResetRegistration(ctx, regSec, namespace)
+	if err != nil {
+		return "", nil, fmt.Errorf("fetching reset registration setup secret %q: %w", regSec.Name, err)
+	}
+
 	timeStamp := time.Now().Format("2006-01-02 15:04:05")
+	resetFiles := []systemagent.File{{
+		Content:     base64.StdEncoding.EncodeToString([]byte(timeStamp)),
+		Path:        LocalResetUnmanagedMarker,
+		Permissions: "0600",
+	}}
+
+	if registration != nil {
+		registrationConfigBytes, err := yaml.Marshal(elementalv1.Config{
+			Elemental: elementalv1.Elemental{Registration: *registration},
+		})
+		if err != nil {
+			return "", nil, fmt.Errorf("marshalling local unmanaged reset registration config to yaml: %w", err)
+		}
+		resetFiles = append(resetFiles, systemagent.File{
+			Content:     base64.StdEncoding.EncodeToString(registrationConfigBytes),
+			Path:        LocalResetUnmanagedRegistration,
+			Permissions: "0600",
+		})
+	}
+
+	// This is the remote plan that should trigger the creation of a node reset marker with current timestamp
 	resetPlan := systemagent.Plan{
-		Files: []systemagent.File{
-			{
-				Content:     base64.StdEncoding.EncodeToString([]byte(timeStamp)),
-				Path:        LocalResetUnmanagedMarker,
-				Permissions: "0600",
-			},
-		},
+		Files: resetFiles,
 	}
 
 	var buf bytes.Buffer
