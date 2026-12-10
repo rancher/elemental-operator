@@ -541,7 +541,7 @@ var _ = Describe("handle finalizer", func() {
 			Namespace: mInventory.Namespace,
 		}, mInventory)).To(Succeed())
 
-		wantChecksum, wantPlan, err := r.newResetPlan(ctx, false)
+		wantChecksum, wantPlan, err := r.newResetPlan(ctx, false, mInventory.Spec.ResetRegistration)
 		Expect(err).ToNot(HaveOccurred())
 
 		// Check Plan status
@@ -720,7 +720,7 @@ var _ = Describe("handle unmanaged finalizer", func() {
 		mInventory.Annotations[elementalv1.MachineInventoryOSUnmanagedAnnotation] = "true"
 		Expect(cl.Update(ctx, mInventory)).To(Succeed())
 
-		_, wantPlan, err := r.newUnmanagedResetPlan(ctx)
+		_, wantPlan, err := r.newUnmanagedResetPlan(ctx, mInventory.Spec.ResetRegistration)
 		Expect(err).ToNot(HaveOccurred())
 
 		// Check Plan status
