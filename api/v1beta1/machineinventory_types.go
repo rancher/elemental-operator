@@ -53,6 +53,9 @@ type MachineInventorySpec struct {
 	// NetworkConfig is the final NetworkConfig.
 	// +optional
 	Network NetworkConfig `json:"network,omitempty"`
+	// ResetRegistration is the registration URL and setup to apply on Reset
+	// +optional
+	ResetRegistration Registration `json:"resetRegistration,omitempty"`
 }
 
 type MachineInventoryStatus struct {
