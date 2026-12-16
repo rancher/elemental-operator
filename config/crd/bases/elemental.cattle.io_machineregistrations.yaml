@@ -231,8 +231,10 @@ spec:
                 type: object
               labelPrefix:
                 description: |-
-                  LabelPrefix is prepended to client-sent label and annotation keys (with a "/" separator).
+                  LabelPrefix is prepended to client-sent label keys (with a "/" separator).
                   Defaults to "elemental.cattle.io". Set to "-" to disable prefixing.
+                  It does not apply to client-sent annotations, which are always prefixed
+                  with "elemental.cattle.io/".
                 type: string
               machineInventoryAnnotations:
                 additionalProperties:

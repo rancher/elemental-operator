@@ -45,8 +45,10 @@ type MachineRegistrationSpec struct {
 	// MachineInventoryAnnotations annotations to be added to the created MachineInventory object.
 	// +optional
 	MachineInventoryAnnotations map[string]string `json:"machineInventoryAnnotations,omitempty"`
-	// LabelPrefix is prepended to client-sent label and annotation keys (with a "/" separator).
+	// LabelPrefix is prepended to client-sent label keys (with a "/" separator).
 	// Defaults to "elemental.cattle.io". Set to "-" to disable prefixing.
+	// It does not apply to client-sent annotations, which are always prefixed
+	// with "elemental.cattle.io/".
 	// +optional
 	LabelPrefix string `json:"labelPrefix,omitempty"`
 	// Config the cloud config that will be used to provision the node.

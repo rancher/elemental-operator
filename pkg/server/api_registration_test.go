@@ -38,6 +38,7 @@ import (
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -326,7 +327,7 @@ func TestMergeInventoryAnnotations(t *testing.T) {
 	testCase := []struct {
 		data        []byte            // annotations to add to the inventory
 		annotations map[string]string // annotations already in the inventory
-		prefix      string
+		labelPrefix string
 		fail        bool
 		expected    map[string]string
 	}{
@@ -366,18 +367,44 @@ func TestMergeInventoryAnnotations(t *testing.T) {
 			map[string]string{"elemental.cattle.io/key2": "val2"},
 		},
 		{
-			[]byte(`{"key2":"val2"}`),
-			map[string]string{"key1": "val1"},
-			"",
-			false,
-			map[string]string{"key1": "val1", "key2": "val2"},
-		},
-		{
-			[]byte(`{"key2":"val2"}`),
-			map[string]string{"key1": "val1"},
+			// labelPrefix does not apply to client annotations
+			[]byte(`{"os.unmanaged":"true", "os.name":"SL-Micro", "registration-ip":"10.0.0.1"}`),
+			nil,
 			"custom.prefix/",
 			false,
-			map[string]string{"key1": "val1", "custom.prefix/key2": "val2"},
+			map[string]string{
+				elementalv1.MachineInventoryOSUnmanagedAnnotation: "true",
+				"elemental.cattle.io/os.name":                     "SL-Micro",
+				"elemental.cattle.io/registration-ip":             "10.0.0.1",
+			},
+		},
+		{
+			// legacy copies stored without prefix are removed, unrelated annotations are kept
+			[]byte(`{"os.unmanaged":"true", "registration-ip":"10.0.0.2"}`),
+			map[string]string{"os.unmanaged": "true", "registration-ip": "10.0.0.1", "key1": "val1"},
+			"",
+			false,
+			map[string]string{
+				elementalv1.MachineInventoryOSUnmanagedAnnotation: "true",
+				"elemental.cattle.io/registration-ip":             "10.0.0.2",
+				"key1":                                            "val1",
+			},
+		},
+		{
+			// legacy copies stored under a custom prefix are removed, unrelated annotations are kept
+			[]byte(`{"os.unmanaged":"true", "registration-ip":"10.0.0.2"}`),
+			map[string]string{
+				"custom.prefix/os.unmanaged":    "true",
+				"custom.prefix/registration-ip": "10.0.0.1",
+				"custom.prefix/key1":            "val1",
+			},
+			"custom.prefix/",
+			false,
+			map[string]string{
+				elementalv1.MachineInventoryOSUnmanagedAnnotation: "true",
+				"elemental.cattle.io/registration-ip":             "10.0.0.2",
+				"custom.prefix/key1":                              "val1",
+			},
 		},
 	}
 
@@ -385,12 +412,13 @@ func TestMergeInventoryAnnotations(t *testing.T) {
 		inventory := &elementalv1.MachineInventory{}
 		inventory.Annotations = test.annotations
 
-		err := mergeInventoryAnnotations(test.data, inventory, test.prefix)
+		err := mergeInventoryAnnotations(test.data, inventory, test.labelPrefix)
 		if test.fail {
 			assert.Assert(t, err != nil)
 		} else {
 			assert.NilError(t, err)
 		}
+		assert.Equal(t, len(inventory.Annotations), len(test.expected), "annotations: %v\nexpected: %v ", inventory.Annotations, test.expected)
 		for k, v := range test.expected {
 			val, ok := inventory.Annotations[k]
 			assert.Equal(t, ok, true, "annotations: %v\nexpected: %v ", inventory.Annotations, test.expected)
@@ -744,6 +772,129 @@ func TestRegistrationDynamicLabels(t *testing.T) {
 		assert.NilError(t, err)
 		assert.Equal(t, register.MsgReady, msgType)
 	})
+}
+
+func TestRegistrationLabelPrefix(t *testing.T) {
+	testCases := []struct {
+		name            string
+		labelPrefix     string
+		wantLabels      map[string]string
+		wantAnnotations map[string]string
+	}{
+		{
+			name:        "default prefix",
+			labelPrefix: "",
+			wantLabels:  map[string]string{"elemental.cattle.io/foo": "bar"},
+		},
+		{
+			name:        "disabled prefix",
+			labelPrefix: "-",
+			wantLabels:  map[string]string{"foo": "bar"},
+		},
+		{
+			name:        "custom prefix",
+			labelPrefix: "example.com",
+			wantLabels:  map[string]string{"example.com/foo": "bar"},
+		},
+	}
+
+	// Client-sent annotations are never affected by the labelPrefix
+	wantAnnotations := map[string]string{
+		elementalv1.MachineInventoryOSUnmanagedAnnotation: "true",
+		"elemental.cattle.io/os.name":                     "SL-Micro",
+		"elemental.cattle.io/registration-ip":             "10.0.0.1",
+	}
+
+	server := NewInventoryServer(&FakeAuthServer{})
+	createDefaultResources(t, server)
+
+	wsServer := httptest.NewServer(server)
+	defer wsServer.Close()
+
+	for i, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			machineName := fmt.Sprintf("label-prefix-%d", i)
+
+			assert.NilError(t, server.Client.Create(context.Background(), &elementalv1.MachineRegistration{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: machineName,
+				},
+				Spec: elementalv1.MachineRegistrationSpec{
+					MachineName: machineName,
+					LabelPrefix: tc.labelPrefix,
+				},
+				Status: elementalv1.MachineRegistrationStatus{
+					ServiceAccountRef: &v1.ObjectReference{
+						Name: "test-account",
+					},
+					RegistrationURL:   "https://example.org",
+					RegistrationToken: machineName,
+					Conditions: []metav1.Condition{
+						{
+							Type:   "Ready",
+							Status: "True",
+						},
+					},
+				},
+			}))
+
+			url := fmt.Sprintf("ws%s/%s", strings.TrimPrefix(wsServer.URL, "http"), "elemental/registration/"+machineName)
+
+			header := http.Header{}
+			header.Add("Authorization", machineName)
+
+			ws, _, err := websocket.DefaultDialer.Dial(url, header)
+			assert.NilError(t, err)
+			defer ws.Close()
+
+			// Read MsgReady
+			msgType, _, err := register.ReadMessage(ws)
+			assert.NilError(t, err)
+			assert.Equal(t, register.MsgReady, msgType)
+
+			// Negotiate version, staying below MsgNetworkConfig to not wait for the
+			// NetworkConfigReady condition set by the MachineInventory controller
+			assert.NilError(t, register.WriteMessage(ws, register.MsgVersion, []byte{byte(register.MsgSystemDataV2)}))
+			msgType, _, err = register.ReadMessage(ws)
+			assert.NilError(t, err)
+			assert.Equal(t, register.MsgVersion, msgType)
+
+			// Send client labels
+			assert.NilError(t, register.SendJSONData(ws, register.MsgLabels, map[string]string{"foo": "bar"}))
+
+			// Send client annotations
+			assert.NilError(t, register.SendJSONData(ws, register.MsgAnnotations, map[string]string{
+				"os.unmanaged":    "true",
+				"os.name":         "SL-Micro",
+				"registration-ip": "10.0.0.1",
+			}))
+
+			// Commit the MachineInventory
+			assert.NilError(t, register.WriteMessage(ws, register.MsgGet, []byte{}))
+			msgType, _, err = register.ReadMessage(ws)
+			assert.NilError(t, err)
+			assert.Equal(t, register.MsgConfig, msgType)
+
+			inventory := &elementalv1.MachineInventory{}
+			assert.NilError(t, server.Client.Get(context.Background(), types.NamespacedName{Name: machineName}, inventory))
+
+			for k, v := range tc.wantLabels {
+				assert.Equal(t, inventory.Labels[k], v, "labels: %v", inventory.Labels)
+			}
+
+			for k, v := range wantAnnotations {
+				assert.Equal(t, inventory.Annotations[k], v, "annotations: %v", inventory.Annotations)
+			}
+			for _, k := range []string{"os.unmanaged", "os.name", "registration-ip", "example.com/os.unmanaged"} {
+				assert.Assert(t, !hasKey(inventory.Annotations, k), "unexpected annotation %q: %v", k, inventory.Annotations)
+			}
+		})
+	}
+}
+
+func hasKey(m map[string]string, key string) bool {
+	_, ok := m[key]
+	return ok
 }
 
 func TestAgentTLSMode(t *testing.T) {
