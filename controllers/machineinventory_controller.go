@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/go-cmp/cmp"
@@ -56,6 +57,13 @@ const adoptionTimeout = 5
 
 const LocalResetPlanPath = "/oem/reset-cloud-config.yaml"
 const LocalResetUnmanagedMarker = "/var/lib/elemental/.unmanaged_reset"
+
+// Unprefixed keys of client-sent annotations, used to detect inventories registered
+// while the MachineRegistration labelPrefix was applied to annotations.
+const (
+	legacyOSUnmanagedAnnotationKey = "os.unmanaged"
+	legacyRegVersionAnnotationKey  = "reg-version"
+)
 
 // MachineInventoryReconciler reconciles a MachineInventory object.
 type MachineInventoryReconciler struct {
@@ -270,8 +278,7 @@ func (r *MachineInventoryReconciler) updatePlanSecretWithReset(ctx context.Conte
 
 	networkNeedsReset := mInventory.Spec.Network.Configurator != network.ConfiguratorNone
 
-	unmanaged, unmanagedFound := mInventory.Annotations[elementalv1.MachineInventoryOSUnmanagedAnnotation]
-	if unmanagedFound && unmanaged == "true" {
+	if isUnmanaged(mInventory) {
 		checksum, resetPlan, err = r.newUnmanagedResetPlan(ctx)
 	} else {
 		checksum, resetPlan, err = r.newResetPlan(ctx, networkNeedsReset)
@@ -302,6 +309,33 @@ func (r *MachineInventoryReconciler) updatePlanSecretWithReset(ctx context.Conte
 	}
 
 	return nil
+}
+
+// isUnmanaged checks whether the MachineInventory was registered with --no-toolkit.
+func isUnmanaged(mInventory *elementalv1.MachineInventory) bool {
+	if mInventory.Annotations[elementalv1.MachineInventoryOSUnmanagedAnnotation] == "true" {
+		return true
+	}
+
+	// Operators including the labelPrefix feature (#984) applied the MachineRegistration
+	// labelPrefix to client-sent annotations too, so inventories registered with a custom
+	// or empty ("-") prefix may carry the flag as "<prefix>/os.unmanaged" or "os.unmanaged".
+	// No-toolkit hosts do not re-register periodically, so keep honoring those keys.
+	// To not match arbitrary user annotations, only consider the key if it comes along
+	// with the reg-version annotation that elemental-register always sends.
+	for key, val := range mInventory.Annotations {
+		if val != "true" {
+			continue
+		}
+		prefix, found := strings.CutSuffix(key, legacyOSUnmanagedAnnotationKey)
+		if !found || (prefix != "" && !strings.HasSuffix(prefix, "/")) {
+			continue
+		}
+		if _, ok := mInventory.Annotations[prefix+legacyRegVersionAnnotationKey]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 // networkNeedsReconcile checks if there is an IPAddress for each IPPool referenced by the MachineInventory.
