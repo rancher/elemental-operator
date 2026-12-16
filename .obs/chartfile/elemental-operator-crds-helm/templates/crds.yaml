@@ -973,6 +973,9 @@ spec:
                   Defaults to "elemental.cattle.io". Set to "-" to disable prefixing.
                   It does not apply to client-sent annotations, which are always prefixed
                   with "elemental.cattle.io/".
+                  Must be "-" or a valid DNS subdomain (e.g. "example.com"), without the trailing "/".
+                maxLength: 253
+                pattern: ^(-|[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$
                 type: string
               machineInventoryAnnotations:
                 additionalProperties:

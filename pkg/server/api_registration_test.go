@@ -292,6 +292,36 @@ func TestMergeInventoryLabels(t *testing.T) {
 			false,
 			map[string]string{"key1": "val1", "custom.prefix/key2": "val2"},
 		},
+		{
+			// keys including a "/" are valid only without prefix
+			[]byte(`{"example.com/role":"worker", "key2":"val2"}`),
+			nil,
+			"",
+			false,
+			map[string]string{"example.com/role": "worker", "key2": "val2"},
+		},
+		{
+			// invalid keys are skipped, valid ones are still applied
+			[]byte(`{"example.com/role":"worker", "key2":"val2"}`),
+			nil,
+			"elemental.cattle.io/",
+			false,
+			map[string]string{"elemental.cattle.io/key2": "val2"},
+		},
+		{
+			[]byte(`{"bad key":"val1", "-key":"val2", "key3":"val3"}`),
+			nil,
+			"",
+			false,
+			map[string]string{"key3": "val3"},
+		},
+		{
+			[]byte(`{"` + strings.Repeat("k", 64) + `":"val1"}`),
+			map[string]string{"key1": "val1"},
+			"custom.prefix/",
+			false,
+			map[string]string{"key1": "val1"},
+		},
 	}
 
 	data := map[string]interface{}{
@@ -776,25 +806,28 @@ func TestRegistrationDynamicLabels(t *testing.T) {
 
 func TestRegistrationLabelPrefix(t *testing.T) {
 	testCases := []struct {
-		name            string
-		labelPrefix     string
-		wantLabels      map[string]string
-		wantAnnotations map[string]string
+		name          string
+		labelPrefix   string
+		wantLabels    map[string]string
+		notWantLabels []string
 	}{
 		{
-			name:        "default prefix",
-			labelPrefix: "",
-			wantLabels:  map[string]string{"elemental.cattle.io/foo": "bar"},
+			name:          "default prefix",
+			labelPrefix:   "",
+			wantLabels:    map[string]string{"elemental.cattle.io/foo": "bar"},
+			notWantLabels: []string{"foo", "example.com/role", "elemental.cattle.io/example.com/role"},
 		},
 		{
-			name:        "disabled prefix",
-			labelPrefix: "-",
-			wantLabels:  map[string]string{"foo": "bar"},
+			name:          "disabled prefix",
+			labelPrefix:   "-",
+			wantLabels:    map[string]string{"foo": "bar", "example.com/role": "worker"},
+			notWantLabels: []string{"elemental.cattle.io/foo"},
 		},
 		{
-			name:        "custom prefix",
-			labelPrefix: "example.com",
-			wantLabels:  map[string]string{"example.com/foo": "bar"},
+			name:          "custom prefix",
+			labelPrefix:   "example.com",
+			wantLabels:    map[string]string{"example.com/foo": "bar"},
+			notWantLabels: []string{"foo", "example.com/role", "example.com/example.com/role"},
 		},
 	}
 
@@ -859,8 +892,8 @@ func TestRegistrationLabelPrefix(t *testing.T) {
 			assert.NilError(t, err)
 			assert.Equal(t, register.MsgVersion, msgType)
 
-			// Send client labels
-			assert.NilError(t, register.SendJSONData(ws, register.MsgLabels, map[string]string{"foo": "bar"}))
+			// Send client labels, keys including a "/" are only valid without prefix
+			assert.NilError(t, register.SendJSONData(ws, register.MsgLabels, map[string]string{"foo": "bar", "example.com/role": "worker"}))
 
 			// Send client annotations
 			assert.NilError(t, register.SendJSONData(ws, register.MsgAnnotations, map[string]string{
@@ -880,6 +913,9 @@ func TestRegistrationLabelPrefix(t *testing.T) {
 
 			for k, v := range tc.wantLabels {
 				assert.Equal(t, inventory.Labels[k], v, "labels: %v", inventory.Labels)
+			}
+			for _, k := range tc.notWantLabels {
+				assert.Assert(t, !hasKey(inventory.Labels, k), "unexpected label %q: %v", k, inventory.Labels)
 			}
 
 			for k, v := range wantAnnotations {

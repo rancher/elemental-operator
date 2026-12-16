@@ -22,6 +22,8 @@ import (
 	"regexp"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/util/validation"
+
 	elementalv1 "github.com/rancher/elemental-operator/api/v1beta1"
 	"github.com/rancher/elemental-operator/pkg/log"
 	"github.com/rancher/elemental-operator/pkg/templater"
@@ -156,9 +158,17 @@ func mergeInventoryLabels(tmpl templater.Templater, inventory *elementalv1.Machi
 		}
 		decodedLabel = sanitizeLabel(decodedLabel)
 
-		log.Debugf("Decoded %s into %s, setting it to label %s", val, decodedLabel, key)
+		labelKey := prefix + sanitizeUserInput(key)
+		// Client label keys are not under the operator control: skip invalid ones
+		// instead of failing the whole MachineInventory create/update.
+		if errs := validation.IsQualifiedName(labelKey); len(errs) > 0 {
+			log.Warningf("Skipping client label %q: invalid label key: %s", labelKey, strings.Join(errs, "; "))
+			continue
+		}
 
-		inventory.Labels[prefix+sanitizeUserInput(key)] = decodedLabel
+		log.Debugf("Decoded %s into %s, setting it to label %s", val, decodedLabel, labelKey)
+
+		inventory.Labels[labelKey] = decodedLabel
 	}
 	return nil
 }

@@ -49,7 +49,10 @@ type MachineRegistrationSpec struct {
 	// Defaults to "elemental.cattle.io". Set to "-" to disable prefixing.
 	// It does not apply to client-sent annotations, which are always prefixed
 	// with "elemental.cattle.io/".
+	// Must be "-" or a valid DNS subdomain (e.g. "example.com"), without the trailing "/".
 	// +optional
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^(-|[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)?$`
 	LabelPrefix string `json:"labelPrefix,omitempty"`
 	// Config the cloud config that will be used to provision the node.
 	// +optional
