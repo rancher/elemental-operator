@@ -144,7 +144,7 @@ spec:
               resetRegistrationSecret:
                 description: |-
                   ResetRegistrationSecret is the reference to an existing secret including a registration URL
-                  and setup to to apply on Reset.
+                  and setup to apply on Reset.
                 properties:
                   key:
                     description: The key of the secret to select from.  Must be a

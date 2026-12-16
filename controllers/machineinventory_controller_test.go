@@ -881,6 +881,30 @@ var _ = Describe("reset plans with ResetRegistrationSecret", func() {
 		Expect(err).To(HaveOccurred())
 	})
 
+	It("newResetPlan should error out when the registration secret does not include a valid URL", func() {
+		registration = elementalv1.Registration{
+			URL: "notvalidurl",
+		}
+
+		rawYAML, err := yaml.Marshal(&registration)
+		Expect(err).ToNot(HaveOccurred())
+
+		secret = &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "reset-registration",
+				Namespace: "default",
+			},
+			Type: corev1.SecretTypeOpaque,
+			Data: map[string][]byte{
+				"registration": rawYAML,
+			},
+		}
+
+		err = r.Update(ctx, secret)
+		_, _, err = r.newResetPlan(ctx, false, registrationSec, "default")
+		Expect(err).To(MatchError(ContainSubstring("invalid registration url")))
+	})
+
 	It("newResetPlan should not include registration config when registration secret key is not found and set as optional", func() {
 		registrationSec.Key = "missing-key"
 		registrationSec.Optional = new(true)
@@ -930,7 +954,7 @@ var _ = Describe("reset plans with ResetRegistrationSecret", func() {
 		Expect(sumWith).ToNot(Equal(sumWithout))
 	})
 
-	It("newUnmanagedResetPlan should not include registration when URL is empty", func() {
+	It("newUnmanagedResetPlan should not include registration when no secret is provided", func() {
 		_, plan, err := r.newUnmanagedResetPlan(ctx, nil, "default")
 		Expect(err).ToNot(HaveOccurred())
 

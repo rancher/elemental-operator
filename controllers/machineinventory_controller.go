@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"time"
 
 	"github.com/google/go-cmp/cmp"
@@ -221,7 +222,8 @@ func (r *MachineInventoryReconciler) reconcileResetPlanSecret(ctx context.Contex
 
 	resettable, resettableFound := mInventory.Annotations[elementalv1.MachineInventoryResettableAnnotation]
 	if !resettableFound || resettable != "true" {
-		logger.V(log.DebugDepth).Info("Machine Inventory does not need reset. Removing finalizer.")
+		logger.Info("Machine Inventory does not need reset. Removing finalizer", "machineInventory", mInventory.Name)
+		logger.Info("resource not resettable, so ignoring any resetRegistrationSecret setup", "machineInventory", mInventory.Name)
 		controllerutil.RemoveFinalizer(mInventory, elementalv1.MachineInventoryFinalizer)
 		return nil
 	}
@@ -426,7 +428,7 @@ func (r *MachineInventoryReconciler) getResetRegistration(ctx context.Context, r
 	if err != nil {
 		if apierrors.IsNotFound(err) && isOptional {
 			logger.Info("Registration secret not found, no registration data added in the reset plan", "secret", regSec.Name)
-			return nil, nil // Secret is optional and missing; handle gracefully in Reconcile
+			return nil, nil
 		}
 		return nil, fmt.Errorf("failed to fetch secret %s/%s: %w", namespace, regSec.Name, err)
 	}
@@ -434,6 +436,7 @@ func (r *MachineInventoryReconciler) getResetRegistration(ctx context.Context, r
 	raw, exists := secret.Data[regSec.Key]
 	if !exists || len(raw) == 0 {
 		if isOptional {
+			logger.Info("Registration secret key not found, no registration data added in the reset plan", "secret", regSec.Name)
 			return nil, nil
 		}
 		return nil, fmt.Errorf("secret %s/%s is missing key %q", namespace, regSec.Name, regSec.Key)
@@ -443,6 +446,11 @@ func (r *MachineInventoryReconciler) getResetRegistration(ctx context.Context, r
 	err = yaml.Unmarshal(raw, &registration)
 	if err != nil {
 		return nil, fmt.Errorf("failed to unmarshal key %q from secret %s/%s: %w", regSec.Key, namespace, regSec.Name, err)
+	}
+
+	rURL, err := url.Parse(registration.URL)
+	if err != nil || rURL.Host == "" || rURL.Scheme == "" {
+		return nil, fmt.Errorf("invalid registration url %q", registration.URL)
 	}
 
 	return &registration, nil
@@ -455,7 +463,7 @@ func (r *MachineInventoryReconciler) newResetPlan(ctx context.Context, resetNetw
 
 	registration, err := r.getResetRegistration(ctx, regSec, namespace)
 	if err != nil {
-		return "", nil, fmt.Errorf("fetching reset registration setup secret %q: %w", regSec.Name, err)
+		return "", nil, fmt.Errorf("fetching reset registration setup secret: %w", err)
 	}
 
 	// This is the local cloud-config that the elemental-system-agent will run while in recovery mode
@@ -558,16 +566,10 @@ func (r *MachineInventoryReconciler) newUnmanagedResetPlan(ctx context.Context, 
 
 	registration, err := r.getResetRegistration(ctx, regSec, namespace)
 	if err != nil {
-		return "", nil, fmt.Errorf("fetching reset registration setup secret %q: %w", regSec.Name, err)
+		return "", nil, fmt.Errorf("fetching reset registration setup secret: %w", err)
 	}
 
-	timeStamp := time.Now().Format("2006-01-02 15:04:05")
-	resetFiles := []systemagent.File{{
-		Content:     base64.StdEncoding.EncodeToString([]byte(timeStamp)),
-		Path:        LocalResetUnmanagedMarker,
-		Permissions: "0600",
-	}}
-
+	var resetFiles []systemagent.File
 	if registration != nil {
 		registrationConfigBytes, err := yaml.Marshal(elementalv1.Config{
 			Elemental: elementalv1.Elemental{Registration: *registration},
@@ -581,6 +583,13 @@ func (r *MachineInventoryReconciler) newUnmanagedResetPlan(ctx context.Context, 
 			Permissions: "0600",
 		})
 	}
+
+	timeStamp := time.Now().Format("2006-01-02 15:04:05")
+	resetFiles = append(resetFiles, systemagent.File{
+		Content:     base64.StdEncoding.EncodeToString([]byte(timeStamp)),
+		Path:        LocalResetUnmanagedMarker,
+		Permissions: "0600",
+	})
 
 	// This is the remote plan that should trigger the creation of a node reset marker with current timestamp
 	resetPlan := systemagent.Plan{
