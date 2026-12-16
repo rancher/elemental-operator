@@ -22,10 +22,14 @@ import (
 	"regexp"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/util/validation"
+
 	elementalv1 "github.com/rancher/elemental-operator/api/v1beta1"
 	"github.com/rancher/elemental-operator/pkg/log"
 	"github.com/rancher/elemental-operator/pkg/templater"
 )
+
+const elementalAnnotationPrefix = "elemental.cattle.io/"
 
 var (
 	doubleDash = regexp.MustCompile("--+")
@@ -154,16 +158,31 @@ func mergeInventoryLabels(tmpl templater.Templater, inventory *elementalv1.Machi
 		}
 		decodedLabel = sanitizeLabel(decodedLabel)
 
-		log.Debugf("Decoded %s into %s, setting it to label %s", val, decodedLabel, key)
+		labelKey := prefix + sanitizeUserInput(key)
+		// Client label keys are not under the operator control: skip invalid ones
+		// instead of failing the whole MachineInventory create/update.
+		if errs := validation.IsQualifiedName(labelKey); len(errs) > 0 {
+			log.Warningf("Skipping client label %q: invalid label key: %s", labelKey, strings.Join(errs, "; "))
+			continue
+		}
 
-		inventory.Labels[prefix+sanitizeUserInput(key)] = decodedLabel
+		log.Debugf("Decoded %s into %s, setting it to label %s", val, decodedLabel, labelKey)
+
+		inventory.Labels[labelKey] = decodedLabel
 	}
 	return nil
 }
 
 // mergeInventoryAnnotations: merge annotations from the client, which include dynamic data,
-// e.g., the IP address.
-func mergeInventoryAnnotations(data []byte, mInventory *elementalv1.MachineInventory, prefix string) error {
+// e.g., the IP address. All annotation keys are prepended with "elemental.cattle.io/".
+// The MachineRegistration labelPrefix does not apply here: these annotations are set by
+// elemental-register (auth, os.*, registration-ip, ...) and some of them, like os.unmanaged,
+// are consumed by the operator itself under the well-known key.
+//
+// Operators including the labelPrefix feature (#984) stored these annotations under
+// labelPrefix instead. Copies stored under the given labelPrefix are removed, so existing
+// MachineInventories do not keep stale duplicates once the host updates its registration.
+func mergeInventoryAnnotations(data []byte, mInventory *elementalv1.MachineInventory, labelPrefix string) error {
 	annotations := map[string]string{}
 	if err := json.Unmarshal(data, &annotations); err != nil {
 		return fmt.Errorf("cannot extract inventory annotations: %w", err)
@@ -173,7 +192,11 @@ func mergeInventoryAnnotations(data []byte, mInventory *elementalv1.MachineInven
 		mInventory.Annotations = map[string]string{}
 	}
 	for key, val := range annotations {
-		mInventory.Annotations[prefix+sanitizeUserInput(key)] = sanitizeUserInput(val)
+		key = sanitizeUserInput(key)
+		if labelPrefix != elementalAnnotationPrefix {
+			delete(mInventory.Annotations, labelPrefix+key)
+		}
+		mInventory.Annotations[elementalAnnotationPrefix+key] = sanitizeUserInput(val)
 	}
 	return nil
 }

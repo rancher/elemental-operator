@@ -19,12 +19,14 @@ package controllers
 import (
 	"context"
 	"errors"
+	"strings"
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	managementv3 "github.com/rancher/rancher/pkg/apis/management.cattle.io/v3"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
@@ -132,6 +134,39 @@ var _ = Describe("reconcile machine registration", func() {
 		// Reconciles machine registration and creates and verify all dependent resources
 		reconcileTest()
 	})
+})
+
+var _ = Describe("machine registration labelPrefix validation", func() {
+	DescribeTable("validates the labelPrefix field",
+		func(labelPrefix string, valid bool) {
+			mRegistration := &elementalv1.MachineRegistration{
+				ObjectMeta: metav1.ObjectMeta{
+					GenerateName: "label-prefix-",
+					Namespace:    "default",
+				},
+				Spec: elementalv1.MachineRegistrationSpec{
+					LabelPrefix: labelPrefix,
+				},
+			}
+			err := cl.Create(ctx, mRegistration)
+			if valid {
+				Expect(err).ToNot(HaveOccurred())
+				Expect(test.CleanupAndWait(ctx, cl, mRegistration)).To(Succeed())
+			} else {
+				Expect(apierrors.IsInvalid(err)).To(BeTrue(), "unexpected error: %v", err)
+			}
+		},
+		Entry("default", "", true),
+		Entry("disabled", "-", true),
+		Entry("domain", "example.com", true),
+		Entry("single label", "custom", true),
+		Entry("trailing slash", "example.com/", false),
+		Entry("with path", "example.com/role", false),
+		Entry("uppercase", "Example.com", false),
+		Entry("leading dot", ".example.com", false),
+		Entry("double dash only", "--", false),
+		Entry("too long", strings.Repeat("a.", 127)+"a", false),
+	)
 })
 
 var _ = Describe("setRegistrationTokenAndURL", func() {
